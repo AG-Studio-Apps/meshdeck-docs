@@ -95,7 +95,13 @@ def test(t):
     except subprocess.TimeoutExpired as e:
         return False, f"timed out ({e.cmd[6]})"
     finally:
-        run(base + ["down", "-v", "--remove-orphans"], env, 120)
+        # A teardown that runs past its limit must not stop the sweep: a TimeoutExpired here would escape
+        # test() and skip every template after this one. Its result stands; ports are unique per template,
+        # so a stack left running can't collide with the next deploy, and the runner is discarded at the end.
+        try:
+            run(base + ["down", "-v", "--remove-orphans"], env, 120)
+        except subprocess.TimeoutExpired:
+            print(f"      {t['id']:16} teardown timed out; carrying on", flush=True)
         os.unlink(path)
 
 # Super stacks that can't fully deploy in CI: a real VPN credential (killswitch) gates startup
