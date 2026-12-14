@@ -58,13 +58,24 @@ def test(t):
         f.write(t["compose"]); path = f.name
     base = ["docker", "compose", "-p", proj, "-f", path]
     try:
-        # The weekly full sweep pulls ~60 images; a registry's rate limit (toomanyrequests) is not a template
-        # fault, so the pull is retried with a backoff before the deploy (2026-10-26: freshrss, bookstack).
+        # The weekly full sweep pulls ~60 images; a registry's rate limit (toomanyrequests) or a stalled
+        # download is not a template fault, so the pull is retried with a backoff before the deploy
+        # (2026-10-26: freshrss, bookstack rate-limited; 2026-12-14: nextcloud's pull ran past 240 s, then
+        # the same image pulled in 34 s for nextcloud-suite). Layers that finished downloading are kept, so a retry
+        # picks up where the last try got to.
         for wait in (5, 15, 45, None):
-            pull = run(base + ["pull", "--quiet"], env, 240)
-            if pull.returncode == 0 or "toomanyrequests" not in pull.stderr.lower() or wait is None:
+            try:
+                pull = run(base + ["pull", "--quiet"], env, 240)
+                if pull.returncode == 0 or "toomanyrequests" not in pull.stderr.lower():
+                    break
+                reason = "registry rate limit"
+            except subprocess.TimeoutExpired:
+                if wait is None:
+                    return False, "image pull timed out (4 tries)"
+                reason = "image pull timed out"
+            if wait is None:
                 break
-            print(f"      {t['id']:16} registry rate limit; pulling again in {wait}s", flush=True)
+            print(f"      {t['id']:16} {reason}; pulling again in {wait}s", flush=True)
             time.sleep(wait)
         up = run(base + ["up", "-d"], env, 240)
         if up.returncode != 0:
@@ -81,8 +92,8 @@ def test(t):
         if not states:
             return False, "no containers started"
         return False, ", ".join(f"{s.get('Service')}={s.get('State')}" for s in bad)
-    except subprocess.TimeoutExpired:
-        return False, "timed out"
+    except subprocess.TimeoutExpired as e:
+        return False, f"timed out ({e.cmd[6]})"
     finally:
         run(base + ["down", "-v", "--remove-orphans"], env, 120)
         os.unlink(path)
